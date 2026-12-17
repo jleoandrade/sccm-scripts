@@ -1,63 +1,63 @@
 <#
 .SYNOPSIS
-    Exporta o inventário de todas as Applications do MECM/SCCM
+    Exports the inventory of every MECM/SCCM Application
     (Software Library > Application Management > Applications):
-    nome, Deployment Type, tecnologia, Content Location,
-    Installation Program e Uninstall Program.
+    name, Deployment Type, technology, Content Location,
+    Installation Program and Uninstall Program.
 
 .DESCRIPTION
-    Script SOMENTE LEITURA: não altera nada no site.
-    Gera uma linha por Deployment Type (uma Application pode ter vários).
+    READ-ONLY script: it changes nothing on the site.
+    Writes one line per Deployment Type (an Application can have several).
 
 .EXAMPLE
     .\Export-CMApplicationInventory.ps1 -SiteCode ABC
     .\Export-CMApplicationInventory.ps1 -SiteCode ABC -OutputPath C:\Temp\apps.csv -TestContent
 
 .NOTES
-    - Rodar em Windows PowerShell 5.1 numa máquina com o console do MECM instalado.
-    - A conta precisa de pelo menos permissão de leitura (Read) nas Applications (RBAC).
+    - Run in Windows PowerShell 5.1 on a computer with the MECM console installed.
+    - The account needs at least Read permission on the Applications (RBAC).
 #>
 
 param(
     [Parameter(Mandatory)]
-    [string]$SiteCode,                                                    # Código do site, ex.: ABC
+    [string]$SiteCode,                                                    # Site code, e.g. ABC
 
-    [string]$OutputPath = "$env:USERPROFILE\Desktop\CM_Applications.csv", # Caminho ABSOLUTO do CSV de saída
+    [string]$OutputPath = "$env:USERPROFILE\Desktop\CM_Applications.csv", # ABSOLUTE path of the output CSV
 
-    [switch]$TestContent                                                  # Se informado, testa se a pasta de origem existe
+    [switch]$TestContent                                                  # If set, tests whether the source folder exists
 )
 
-# 1. Monta o caminho do módulo a partir da variável que o instalador do console cria
-#    (SMS_ADMIN_UI_PATH aponta para ...\AdminConsole\bin\i386; o .psd1 fica em ...\AdminConsole\bin)
+# 1. Build the module path from the variable created by the console installer
+#    (SMS_ADMIN_UI_PATH points to ...\AdminConsole\bin\i386; the .psd1 is in ...\AdminConsole\bin)
 $modulePath = Join-Path (Split-Path $env:SMS_ADMIN_UI_PATH -Parent) 'ConfigurationManager.psd1'
 
-# 2. Carrega o módulo; se falhar (console não instalado), para o script aqui
+# 2. Load the module; if it fails (console not installed), the script stops here
 Import-Module $modulePath -ErrorAction Stop
 
-# 3. Guarda a pasta atual para voltar a ela no final
+# 3. Save the current folder to return to it at the end
 $originalLocation = Get-Location
 
-# 4. Entra no "drive" do site (ex.: ABC:) - os cmdlets do CM só funcionam dentro dele
+# 4. Enter the site "drive" (e.g. ABC:) - the CM cmdlets only work inside it
 Set-Location "$($SiteCode):" -ErrorAction Stop
 
 try {
-    # 5. Busca todas as Applications (revisão mais recente), incluindo o XML com os Deployment Types.
-    #    NÃO usar -Fast aqui: o -Fast omite justamente o SDMPackageXML de que precisamos.
+    # 5. Get every Application (latest revision), including the XML with the Deployment Types.
+    #    Do NOT use -Fast here: -Fast leaves out exactly the SDMPackageXML we need.
     $apps = Get-CMApplication
-    Write-Host "Applications encontradas: $($apps.Count)" -ForegroundColor Cyan
+    Write-Host "Applications found: $($apps.Count)" -ForegroundColor Cyan
 
-    # 6. Percorre cada Application e acumula as linhas do relatório em $result
+    # 6. Go through each Application and collect the report lines in $result
     $result = foreach ($app in $apps) {
 
-        # 7. Converte o XML (SDMPackageXML) num objeto navegável, com a classe do próprio SDK do CM
+        # 7. Convert the XML (SDMPackageXML) into a navigable object, using the CM SDK's own class
         $sdm = [Microsoft.ConfigurationManagement.ApplicationManagement.Serialization.SccmSerializer]::DeserializeFromString($app.SDMPackageXML, $true)
 
-        # 8. Application sem Deployment Type: registra mesmo assim, para aparecer na revisão
+        # 8. Application without a Deployment Type: record it anyway, so it shows up in the review
         if ($sdm.DeploymentTypes.Count -eq 0) {
             [pscustomobject]@{
                 ApplicationName  = $app.LocalizedDisplayName
                 SoftwareVersion  = $app.SoftwareVersion
-                DeploymentType   = '(nenhum Deployment Type)'
+                DeploymentType   = '(no Deployment Type)'
                 Technology       = $null
                 ContentLocation  = $null
                 InstallProgram   = $null
@@ -67,20 +67,20 @@ try {
             continue
         }
 
-        # 9. Uma linha por Deployment Type
+        # 9. One line per Deployment Type
         foreach ($dt in $sdm.DeploymentTypes) {
 
-            # 10. Content Location: primeira origem de conteúdo do instalador (o caminho UNC da aba Content)
+            # 10. Content Location: first content source of the installer (the UNC path on the Content tab)
             $location = ($dt.Installer.Contents | Select-Object -First 1).Location
 
-            # 11. Opcional: testa se a pasta existe. O prefixo FileSystem:: é obrigatório porque
-            #     estamos dentro do drive do CM (ABC:), e não do provider de arquivos
+            # 11. Optional: test whether the folder exists. The FileSystem:: prefix is required because
+            #     we are inside the CM drive (ABC:), not the file system provider
             $exists = $null
             if ($TestContent -and $location) {
                 $exists = Test-Path -LiteralPath "FileSystem::$location"
             }
 
-            # 12. Monta a linha. Em tipos como App-V ou pacotes .appx, os comandos vêm vazios - isso é esperado
+            # 12. Build the line. For types such as App-V or .appx packages the commands are empty - this is expected
             [pscustomobject]@{
                 ApplicationName  = $app.LocalizedDisplayName
                 SoftwareVersion  = $app.SoftwareVersion
@@ -95,12 +95,12 @@ try {
     }
 }
 finally {
-    # 13. Volta para a pasta original SEMPRE, mesmo se der erro no meio
+    # 13. ALWAYS return to the original folder, even if an error happens midway
     Set-Location $originalLocation
 }
 
-# 14. Exporta o CSV já fora do drive do CM. Delimitador ';' para abrir direto no Excel em pt-BR
+# 14. Export the CSV outside the CM drive. ';' delimiter so it opens directly in Excel with pt-BR regional settings
 $result | Sort-Object ApplicationName, DeploymentType |
     Export-Csv -Path $OutputPath -NoTypeInformation -Encoding UTF8 -Delimiter ';'
 
-Write-Host "Linhas exportadas: $(@($result).Count) -> $OutputPath" -ForegroundColor Green
+Write-Host "Lines exported: $(@($result).Count) -> $OutputPath" -ForegroundColor Green
